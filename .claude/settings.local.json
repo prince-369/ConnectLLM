@@ -1,0 +1,9 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(node -e \"const p = require\\('./node_modules/express/package.json'\\); console.log\\('express:', p.version\\)\")",
+      "Bash(node -e \"const p = require\\('./node_modules/path-to-regexp/package.json'\\); console.log\\('path-to-regexp:', p.version\\)\")",
+      "PowerShell(node -e \"console.log\\('express:', require\\('./node_modules/express/package.json'\\).version, 'path-to-regexp:', require\\('./node_modules/path-to-regexp/package.json'\\).version\\)\" 2>&1)"
+    ]
+  }
+}

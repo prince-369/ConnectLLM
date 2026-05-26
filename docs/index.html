@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ConnectLLM Docs</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #05080f;
+      --fg: #eaf2ff;
+      --muted: #9aa8c5;
+      --panel: rgba(11, 17, 30, 0.85);
+      --border: rgba(157, 184, 233, 0.2);
+      --accent: #42d9c8;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: "Geist Variable", "Segoe UI", system-ui, sans-serif;
+      background: radial-gradient(1000px 700px at 0% 0%, rgba(66, 217, 200, 0.2), transparent 60%),
+                  radial-gradient(900px 650px at 100% 15%, rgba(89, 165, 255, 0.2), transparent 62%),
+                  linear-gradient(170deg, #04070e 0%, #070b14 55%, #070d1a 100%);
+      color: var(--fg);
+      min-height: 100vh;
+      padding: 32px 18px;
+    }
+    .wrap {
+      max-width: 920px;
+      margin: 0 auto;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 22px;
+      padding: 28px;
+      backdrop-filter: blur(18px);
+    }
+    h1 {
+      margin: 0;
+      font-size: clamp(1.8rem, 4vw, 2.8rem);
+      letter-spacing: 0.02em;
+    }
+    p { color: var(--muted); line-height: 1.65; }
+    ul { color: var(--muted); line-height: 1.7; }
+    code {
+      background: rgba(66, 217, 200, 0.12);
+      color: #c7fff8;
+      padding: 2px 6px;
+      border-radius: 6px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+    .grid {
+      display: grid;
+      gap: 14px;
+      grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+      margin-top: 18px;
+    }
+    .card {
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 14px;
+      background: rgba(255, 255, 255, 0.02);
+    }
+    .card h3 {
+      margin: 0;
+      color: var(--fg);
+      font-size: 0.95rem;
+    }
+    .card p {
+      margin: 8px 0 0;
+      font-size: 0.9rem;
+    }
+    a {
+      color: var(--accent);
+      text-decoration: none;
+    }
+    a:hover { text-decoration: underline; }
+  </style>
+</head>
+<body>
+  <main class="wrap">
+    <h1>ConnectLLM Documentation</h1>
+    <p>
+      ConnectLLM is a self-hosted OpenAI-compatible AI routing gateway with smart provider fallback,
+      encrypted key management, streaming support, and a modern control dashboard.
+    </p>
+
+    <div class="grid">
+      <section class="card">
+        <h3>API Base</h3>
+        <p><code>http://localhost:3001/v1</code></p>
+      </section>
+      <section class="card">
+        <h3>Primary Endpoint</h3>
+        <p><code>POST /chat/completions</code></p>
+      </section>
+      <section class="card">
+        <h3>Models Endpoint</h3>
+        <p><code>GET /models</code></p>
+      </section>
+    </div>
+
+    <h2>Quick Start</h2>
+    <ul>
+      <li>Configure <code>.env</code> using <code>.env.example</code>.</li>
+      <li>Set <code>ENCRYPTION_KEY</code> to a 32-byte hex value.</li>
+      <li>Run <code>npm install</code> then <code>npm run dev</code> from the project root.</li>
+      <li>Open dashboard at <code>http://localhost:5173</code>.</li>
+    </ul>
+
+    <p>For full setup and architecture details, see <a href="../README.md">README.md</a>.</p>
+  </main>
+</body>
+</html>
