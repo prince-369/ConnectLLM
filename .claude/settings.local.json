@@ -3,7 +3,11 @@
     "allow": [
       "Bash(node -e \"const p = require\\('./node_modules/express/package.json'\\); console.log\\('express:', p.version\\)\")",
       "Bash(node -e \"const p = require\\('./node_modules/path-to-regexp/package.json'\\); console.log\\('path-to-regexp:', p.version\\)\")",
-      "PowerShell(node -e \"console.log\\('express:', require\\('./node_modules/express/package.json'\\).version, 'path-to-regexp:', require\\('./node_modules/path-to-regexp/package.json'\\).version\\)\" 2>&1)"
+      "PowerShell(node -e \"console.log\\('express:', require\\('./node_modules/express/package.json'\\).version, 'path-to-regexp:', require\\('./node_modules/path-to-regexp/package.json'\\).version\\)\" 2>&1)",
+      "PowerShell(Get-ChildItem -Path \"d:\\\\ConnectLLM\" -Force | Where-Object { -not $_.PSIsContainer -or \\($_.Name -notin @\\('node_modules','.git'\\)\\) } | Select-Object Mode, Name | Format-Table -AutoSize)",
+      "PowerShell(Get-ChildItem -Path \"d:\\\\ConnectLLM\\\\server\\\\src\" -Recurse -File | Select-Object FullName | ForEach-Object { $_.FullName.Replace\\(\"d:\\\\ConnectLLM\\\\\", \"\"\\) })",
+      "PowerShell(Get-ChildItem -Path \"d:\\\\ConnectLLM\\\\client\\\\src\" -Recurse -File | Select-Object FullName | ForEach-Object { $_.FullName.Replace\\(\"d:\\\\ConnectLLM\\\\\", \"\"\\) })",
+      "PowerShell(\\(Get-Content \"d:\\\\ConnectLLM\\\\server\\\\src\\\\db\\\\index.ts\"\\).Count)"
     ]
   }
 }

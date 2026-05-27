@@ -125,7 +125,9 @@ export class OpenAICompatProvider extends BaseProvider {
         const data = trimmed.slice(6);
         if (data === '[DONE]') return;
         try {
-          yield JSON.parse(data) as ChatCompletionChunk;
+          const chunk = JSON.parse(data) as ChatCompletionChunk;
+          normalizeStreamChunk(chunk);
+          yield chunk;
         } catch {
           // Skip malformed chunks
         }
@@ -158,6 +160,33 @@ export class OpenAICompatProvider extends BaseProvider {
  * Other providers (Mistral magistral-medium) return `message.content` as an
  * array of text segments instead of a string. Flatten to string.
  */
+/**
+ * Streaming-chunk version of normalizeChoices. Folds reasoning_content/reasoning
+ * deltas into content deltas so OpenAI-compatible clients receive a coherent
+ * content stream regardless of which provider emitted the chunk.
+ */
+function normalizeStreamChunk(chunk: ChatCompletionChunk): void {
+  for (const choice of chunk.choices ?? []) {
+    const delta = choice.delta as {
+      content?: string | null;
+      reasoning_content?: string;
+      reasoning?: string;
+      tool_calls?: unknown;
+    };
+    if (!delta) continue;
+    const hasToolCalls = Array.isArray(delta.tool_calls) && delta.tool_calls.length > 0;
+    if (hasToolCalls) continue;
+    if (delta.content && typeof delta.content === 'string' && delta.content.length > 0) continue;
+    // No content yet — promote reasoning_content / reasoning to content.
+    const fold = (typeof delta.reasoning_content === 'string' && delta.reasoning_content.length > 0)
+      ? delta.reasoning_content
+      : (typeof delta.reasoning === 'string' && delta.reasoning.length > 0 ? delta.reasoning : null);
+    if (fold !== null) {
+      delta.content = fold;
+    }
+  }
+}
+
 function normalizeChoices(data: ChatCompletionResponse): void {
   for (const choice of data.choices ?? []) {
     const msg = choice.message as ChatMessage & {

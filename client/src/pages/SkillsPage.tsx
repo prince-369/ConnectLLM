@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { motion, AnimatePresence } from 'framer-motion'
-import { Plus, Edit2, Trash2, ArrowRight, BrainCircuit, Sparkles } from 'lucide-react'
+import { Plus, Edit2, Trash2, ArrowRight, BrainCircuit, Sparkles, LayoutTemplate } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -9,7 +9,8 @@ import { PageHeader } from '@/components/page-header'
 import { formatRelativeTime } from '@/lib/chatStorage'
 import {
   getAllSkills, saveSkills, newSkillId, deleteSkillChats,
-  type Skill,
+  SKILL_TEMPLATES,
+  type Skill, type SkillTemplate,
 } from '@/lib/skillStorage'
 
 export default function SkillsPage() {
@@ -17,6 +18,7 @@ export default function SkillsPage() {
   const [skills, setSkills] = useState<Skill[]>(() => getAllSkills())
 
   const [showCreate, setShowCreate] = useState(false)
+  const [showTemplates, setShowTemplates] = useState(false)
   const [createName, setCreateName] = useState('')
   const [createDesc, setCreateDesc] = useState('')
 
@@ -73,22 +75,109 @@ export default function SkillsPage() {
     setDeleteId(null)
   }
 
+  function createFromTemplate(tpl: SkillTemplate) {
+    const skill: Skill = {
+      id: newSkillId(),
+      name: tpl.name,
+      description: tpl.description,
+      instruction: tpl.instruction,
+      tools: tpl.tools,
+      routingMode: tpl.routingMode,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    }
+    persist([skill, ...skills])
+    setShowTemplates(false)
+    navigate(`/skills/${skill.id}`)
+  }
+
   return (
     <div className="space-y-6">
       <PageHeader
         title="Skills"
         description="Create custom AI agents with dedicated system instructions."
         actions={
-          <Button
-            size="sm"
-            onClick={() => { setShowCreate(true); setEditingId(null) }}
-            className="bg-cyan-400 text-slate-950 hover:bg-cyan-300 font-semibold"
-          >
-            <Plus size={14} className="mr-1.5" />
-            New Skill
-          </Button>
+          <div className="flex gap-2">
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => { setShowTemplates(true); setShowCreate(false); setEditingId(null) }}
+              className="border-white/12 hover:border-cyan-400/30 hover:text-cyan-300"
+            >
+              <LayoutTemplate size={14} className="mr-1.5" />
+              Templates
+            </Button>
+            <Button
+              size="sm"
+              onClick={() => { setShowCreate(true); setShowTemplates(false); setEditingId(null) }}
+              className="bg-cyan-400 text-slate-950 hover:bg-cyan-300 font-semibold"
+            >
+              <Plus size={14} className="mr-1.5" />
+              New Skill
+            </Button>
+          </div>
         }
       />
+
+      {/* Templates picker */}
+      <AnimatePresence>
+        {showTemplates && (
+          <motion.div
+            initial={{ opacity: 0, y: -8 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -8 }}
+            transition={{ duration: 0.18 }}
+            className="glow-card rounded-2xl p-5 border-violet-400/18"
+          >
+            <div className="flex items-center justify-between mb-4">
+              <div className="flex items-center gap-2.5">
+                <div className="rounded-xl p-2 metric-icon-violet">
+                  <LayoutTemplate className="size-3.5" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-semibold">Skill templates</h3>
+                  <p className="text-xs text-slate-500 mt-0.5">Pre-built agents you can clone and customize.</p>
+                </div>
+              </div>
+              <Button
+                type="button" variant="ghost" size="sm"
+                className="text-slate-400 hover:text-slate-200"
+                onClick={() => setShowTemplates(false)}
+              >
+                Close
+              </Button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+              {SKILL_TEMPLATES.map((tpl) => (
+                <button
+                  key={tpl.name}
+                  onClick={() => createFromTemplate(tpl)}
+                  className="text-left glow-card rounded-xl p-4 group hover:border-cyan-400/30 transition-colors"
+                >
+                  <div className="flex items-start gap-2.5 mb-2">
+                    <div className="rounded-lg p-1.5 metric-icon-cyan shrink-0">
+                      <BrainCircuit className="size-3.5" />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <p className="font-semibold text-sm text-slate-200 truncate">{tpl.name}</p>
+                      {tpl.routingMode && tpl.routingMode !== 'auto' && (
+                        <span className="text-[10px] uppercase tracking-wider text-cyan-400/80 font-mono">
+                          {tpl.routingMode}-mode
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <p className="text-xs text-slate-500 line-clamp-2">{tpl.description}</p>
+                  <div className="mt-2.5 flex items-center gap-1 text-[11px] text-cyan-400 font-medium opacity-0 group-hover:opacity-100 transition-opacity">
+                    Use template <ArrowRight size={11} />
+                  </div>
+                </button>
+              ))}
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* Create form */}
       <AnimatePresence>

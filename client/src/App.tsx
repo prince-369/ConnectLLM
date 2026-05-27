@@ -4,9 +4,11 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { AnimatePresence, motion } from 'framer-motion'
 import {
   Activity,
+  Book,
   Bot,
   Boxes,
   BrainCircuit,
+  GitCompareArrows,
   KeyRound,
   LayoutDashboard,
   ListTree,
@@ -31,6 +33,8 @@ import FallbackPage from '@/pages/FallbackPage'
 import AnalyticsPage from '@/pages/AnalyticsPage'
 import SkillsPage from '@/pages/SkillsPage'
 import SkillDetailPage from '@/pages/SkillDetailPage'
+import ComparePage from '@/pages/ComparePage'
+import DocsPage from '@/pages/DocsPage'
 
 const queryClient = new QueryClient()
 
@@ -50,18 +54,21 @@ const navItems: NavItemDef[] = [
   { to: '/analytics',  label: 'Analytics',       icon: Activity,        group: 'routing' },
   { to: '/playground', label: 'Playground',      icon: Bot,             group: 'tools' },
   { to: '/skills',     label: 'Skills',          icon: BrainCircuit,    group: 'tools' },
+  { to: '/compare',    label: 'Compare',         icon: GitCompareArrows, group: 'tools' },
   { to: '/logs',       label: 'Logs',            icon: Sheet,           group: 'tools' },
-  { to: '/settings',   label: 'Settings',        icon: Settings2,       group: 'tools' },
+  { to: '/docs',       label: 'Docs',            icon: Book,            group: 'help' },
+  { to: '/settings',   label: 'Settings',        icon: Settings2,       group: 'help' },
 ]
 
 const groupLabels: Record<string, string> = {
   core: 'Infrastructure',
   routing: 'Routing',
   tools: 'Tools',
+  help: 'Help',
 }
 
 function SidebarNav({ onNavigate }: { onNavigate?: () => void }) {
-  const groups = ['core', 'routing', 'tools']
+  const groups = ['core', 'routing', 'tools', 'help']
   return (
     <nav className="space-y-5">
       {groups.map(group => {
@@ -252,6 +259,8 @@ function AppShell() {
                 <Route path="/playground" element={<PlaygroundPage />} />
                 <Route path="/skills" element={<SkillsPage />} />
                 <Route path="/skills/:id" element={<SkillDetailPage />} />
+                <Route path="/compare" element={<ComparePage />} />
+                <Route path="/docs" element={<DocsPage />} />
                 <Route path="/logs" element={<LogsPage />} />
                 <Route path="/settings" element={<SettingsPage />} />
                 <Route path="/test" element={<Navigate to="/playground" replace />} />

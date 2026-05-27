@@ -13,6 +13,18 @@ interface ModelRow {
   rpd_limit: number | null;
   tpm_limit: number | null;
   tpd_limit: number | null;
+  tool_capable: number;
+  coder_focused: number;
+  vision_capable: number;
+}
+
+export interface RoutingHints {
+  /** Request needs structured tool calling — exclude models that fail it. */
+  needsTools?: boolean;
+  /** Request looks like a coding task — prefer coder-focused models. */
+  preferCoder?: boolean;
+  /** Request has image inputs — exclude non-vision models. */
+  needsVision?: boolean;
 }
 
 interface KeyRow {
@@ -131,7 +143,7 @@ export function getAllPenalties(): Array<{ modelDbId: number; count: number; pen
  * @param skipKeys - set of "platform:modelId:keyId" to skip (failed on this request)
  * @param preferredModelDbId - try this model first (sticky session)
  */
-export function routeRequest(estimatedTokens = 1000, skipKeys?: Set<string>, preferredModelDbId?: number): RouteResult {
+export function routeRequest(estimatedTokens = 1000, skipKeys?: Set<string>, preferredModelDbId?: number, hints?: RoutingHints): RouteResult {
   const db = getDb();
 
   // Get fallback chain ordered by priority
@@ -141,11 +153,21 @@ export function routeRequest(estimatedTokens = 1000, skipKeys?: Set<string>, pre
     ORDER BY fc.priority ASC
   `).all() as FallbackRow[];
 
-  // Apply dynamic penalties: sort by (base priority + penalty)
-  const sortedChain = fallbackChain.map(entry => ({
-    ...entry,
-    effectivePriority: entry.priority + getPenalty(entry.model_db_id),
-  })).sort((a, b) => a.effectivePriority - b.effectivePriority);
+  // Apply dynamic penalties + capability-based bonuses.
+  // - coder_focused models get a -100 priority bonus when preferCoder is set
+  //   (effectively bubbles them to the top of the chain for coding tasks).
+  // - models lacking required capabilities are pushed to the bottom (+10000).
+  const capStmt = db.prepare(`SELECT tool_capable, coder_focused, vision_capable FROM models WHERE id = ?`);
+  const sortedChain = fallbackChain.map(entry => {
+    const caps = capStmt.get(entry.model_db_id) as { tool_capable: number; coder_focused: number; vision_capable: number } | undefined;
+    let bonus = getPenalty(entry.model_db_id);
+    if (caps) {
+      if (hints?.preferCoder && caps.coder_focused) bonus -= 100;
+      if (hints?.needsTools && !caps.tool_capable)  bonus += 10000;
+      if (hints?.needsVision && !caps.vision_capable) bonus += 10000;
+    }
+    return { ...entry, effectivePriority: entry.priority + bonus };
+  }).sort((a, b) => a.effectivePriority - b.effectivePriority);
 
   // Sticky session: move preferred model to front of chain
   if (preferredModelDbId) {

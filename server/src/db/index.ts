@@ -47,6 +47,8 @@ export function initDb(dbPath?: string): Database.Database {
   migrateModelsV10(db);
   migrateModelsV11(db);
   migrateModelsV12(db);
+  migrateModelsV13Capabilities(db);
+  migrateApiKeysV14(db);
   ensureUnifiedKey(db);
 
   console.log(`Database initialized at ${resolvedPath}`);
@@ -987,6 +989,141 @@ function migrateModelsV12(db: Database.Database) {
   apply();
 }
 
+/**
+ * V13: Add capability flags to the models catalog so the router can pick the
+ * right model for the task:
+ *   - tool_capable: structured OpenAI-style function calling works reliably
+ *   - coder_focused: trained/tuned primarily for coding tasks
+ *   - vision_capable: accepts image inputs
+ *
+ * Defaults assume tool-capable=true (most modern models) and coder/vision=false.
+ * The explicit assignments below come from the April 2026 live-probe results.
+ */
+function migrateModelsV13Capabilities(db: Database.Database) {
+  // Add columns if they don't exist (SQLite is forgiving here — IF NOT EXISTS via try)
+  const cols = db.prepare(`PRAGMA table_info(models)`).all() as Array<{ name: string }>;
+  const colNames = new Set(cols.map(c => c.name));
+  if (!colNames.has('tool_capable')) {
+    db.exec(`ALTER TABLE models ADD COLUMN tool_capable INTEGER NOT NULL DEFAULT 1`);
+  }
+  if (!colNames.has('coder_focused')) {
+    db.exec(`ALTER TABLE models ADD COLUMN coder_focused INTEGER NOT NULL DEFAULT 0`);
+  }
+  if (!colNames.has('vision_capable')) {
+    db.exec(`ALTER TABLE models ADD COLUMN vision_capable INTEGER NOT NULL DEFAULT 0`);
+  }
+
+  // Mark known-coder models. These are coding-specialized or top SWE-bench scorers.
+  const setCoder = db.prepare(`UPDATE models SET coder_focused = 1 WHERE platform = ? AND model_id = ?`);
+  const coders: Array<[string, string]> = [
+    ['openrouter', 'qwen/qwen3-coder:free'],
+    ['openrouter', 'qwen/qwen3-next-80b-a3b-instruct:free'],
+    ['openrouter', 'minimax/minimax-m2.5:free'],
+    ['mistral',    'codestral-latest'],
+    ['mistral',    'devstral-latest'],
+    ['sambanova',  'DeepSeek-V3.2'],
+    ['sambanova',  'DeepSeek-V3.1'],
+    ['deepseek',   'deepseek-chat'],
+    ['deepseek',   'deepseek-reasoner'],
+    ['cerebras',   'qwen-3-235b-a22b-instruct-2507'],
+    ['cerebras',   'zai-glm-4.7'],
+    ['openrouter', 'openai/gpt-oss-120b:free'],
+    ['groq',       'openai/gpt-oss-120b'],
+    ['cloudflare', '@cf/openai/gpt-oss-120b'],
+    ['cloudflare', '@cf/moonshotai/kimi-k2.5'],
+    ['anthropic',  'claude-opus-4-7'],
+    ['anthropic',  'claude-sonnet-4-6'],
+    ['openai',     'gpt-4.1'],
+    ['openai',     'o3'],
+    ['openai',     'o4-mini'],
+    ['xai',        'grok-3'],
+    ['moonshot',   'kimi-k2'],
+  ];
+
+  // Mark known non-tool-capable models (returned tool calls as plain text or
+  // ignored the tools parameter entirely in live probes).
+  const setNoTools = db.prepare(`UPDATE models SET tool_capable = 0 WHERE platform = ? AND model_id = ?`);
+  const noTools: Array<[string, string]> = [
+    // Small / non-instruct-tuned models that frequently fail structured tool calls
+    ['openrouter', 'liquid/lfm-2.5-1.2b-instruct:free'],
+    ['openrouter', 'liquid/lfm-2.5-1.2b-thinking:free'],
+    ['groq',       'llama-3.1-8b-instant'],
+    ['google',     'gemini-2.5-flash-lite'],
+    ['google',     'gemini-3.1-flash-lite-preview'],
+  ];
+
+  // Mark vision-capable models
+  const setVision = db.prepare(`UPDATE models SET vision_capable = 1 WHERE platform = ? AND model_id = ?`);
+  const vision: Array<[string, string]> = [
+    ['google',     'gemini-2.5-pro'],
+    ['google',     'gemini-2.5-flash'],
+    ['google',     'gemini-2.5-flash-lite'],
+    ['google',     'gemini-3-flash-preview'],
+    ['google',     'gemini-3.1-pro-preview'],
+    ['google',     'gemini-3.1-flash-lite-preview'],
+    ['openai',     'gpt-4.1'],
+    ['openai',     'gpt-4.1-mini'],
+    ['openai',     'gpt-4o'],
+    ['openai',     'o4-mini'],
+    ['anthropic',  'claude-opus-4-7'],
+    ['anthropic',  'claude-sonnet-4-6'],
+    ['anthropic',  'claude-haiku-4-5-20251001'],
+    ['groq',       'meta-llama/llama-4-scout-17b-16e-instruct'],
+    ['cloudflare', '@cf/meta/llama-4-scout-17b-16e-instruct'],
+    ['sambanova',  'Llama-4-Maverick-17B-128E-Instruct'],
+    ['github',     'gpt-4o'],
+    ['github',     'openai/gpt-4.1'],
+    ['openrouter', 'google/gemma-4-31b-it:free'],
+    ['xai',        'grok-3'],
+  ];
+
+  const apply = db.transaction(() => {
+    for (const [p, m] of coders)  setCoder.run(p, m);
+    for (const [p, m] of noTools) setNoTools.run(p, m);
+    for (const [p, m] of vision)  setVision.run(p, m);
+  });
+  apply();
+}
+
+/**
+ * V14: Promote the single unified key to a managed multi-key table.
+ * Existing key in settings is preserved as the default "Primary" key.
+ *
+ * Each key can have:
+ *   - label (human name, e.g. "ProjectX", "Cline IDE")
+ *   - enabled flag (revoke without deleting)
+ *   - monthly_token_budget / monthly_request_budget (per-key quotas; null = unlimited)
+ *   - last_used_at (for the dashboard)
+ */
+function migrateApiKeysV14(db: Database.Database) {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS unified_keys (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      key TEXT NOT NULL UNIQUE,
+      label TEXT NOT NULL DEFAULT 'Primary',
+      enabled INTEGER NOT NULL DEFAULT 1,
+      monthly_token_budget INTEGER,
+      monthly_request_budget INTEGER,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      last_used_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_unified_keys_key ON unified_keys(key);
+  `);
+
+  // Migrate the single key from settings to the table (idempotent)
+  const existing = db.prepare(`SELECT COUNT(*) as cnt FROM unified_keys`).get() as { cnt: number };
+  if (existing.cnt === 0) {
+    const settingsKey = db.prepare(
+      `SELECT value FROM settings WHERE key = 'unified_api_key'`
+    ).get() as { value: string } | undefined;
+    if (settingsKey?.value) {
+      db.prepare(
+        `INSERT INTO unified_keys (key, label, enabled) VALUES (?, 'Primary', 1)`
+      ).run(settingsKey.value);
+    }
+  }
+}
+
 function ensureUnifiedKey(db: Database.Database) {
   const existing = db.prepare("SELECT value FROM settings WHERE key = 'unified_api_key'").get() as { value: string } | undefined;
   if (!existing) {
@@ -997,6 +1134,8 @@ function ensureUnifiedKey(db: Database.Database) {
 }
 
 export function getUnifiedApiKey(): string {
+  // The "primary" key is the legacy single-key view used by the dashboard and
+  // documentation snippets. New multi-key support is in unified_keys.
   const db = getDb();
   const row = db.prepare("SELECT value FROM settings WHERE key = 'unified_api_key'").get() as { value: string };
   return row.value;
@@ -1004,7 +1143,76 @@ export function getUnifiedApiKey(): string {
 
 export function regenerateUnifiedKey(): string {
   const db = getDb();
+  const oldKey = db.prepare("SELECT value FROM settings WHERE key = 'unified_api_key'").get() as { value: string } | undefined;
   const key = `ConnectLLM-${crypto.randomBytes(24).toString('hex')}`;
   db.prepare("UPDATE settings SET value = ? WHERE key = 'unified_api_key'").run(key);
+  // Mirror into unified_keys so multi-key validation stays consistent.
+  if (oldKey) {
+    db.prepare("UPDATE unified_keys SET key = ? WHERE key = ?").run(key, oldKey.value);
+  } else {
+    db.prepare("INSERT OR IGNORE INTO unified_keys (key, label) VALUES (?, 'Primary')").run(key);
+  }
   return key;
+}
+
+// ── Multi-key API (V14) ─────────────────────────────────────────────────────
+
+export interface UnifiedKeyRow {
+  id: number;
+  key: string;
+  label: string;
+  enabled: number;
+  monthly_token_budget: number | null;
+  monthly_request_budget: number | null;
+  created_at: string;
+  last_used_at: string | null;
+}
+
+/** Validate any unified key (legacy single or one of the multi-keys). */
+export function isValidUnifiedKey(token: string): UnifiedKeyRow | null {
+  if (!token) return null;
+  const db = getDb();
+  const row = db.prepare(
+    `SELECT * FROM unified_keys WHERE key = ? AND enabled = 1`
+  ).get(token) as UnifiedKeyRow | undefined;
+  return row ?? null;
+}
+
+export function listUnifiedKeys(): UnifiedKeyRow[] {
+  const db = getDb();
+  return db.prepare(`SELECT * FROM unified_keys ORDER BY id ASC`).all() as UnifiedKeyRow[];
+}
+
+export function createUnifiedKey(label: string, opts?: { monthlyTokens?: number; monthlyRequests?: number }): UnifiedKeyRow {
+  const db = getDb();
+  const key = `ConnectLLM-${crypto.randomBytes(24).toString('hex')}`;
+  const info = db.prepare(
+    `INSERT INTO unified_keys (key, label, enabled, monthly_token_budget, monthly_request_budget)
+     VALUES (?, ?, 1, ?, ?)`
+  ).run(key, label, opts?.monthlyTokens ?? null, opts?.monthlyRequests ?? null);
+  return db.prepare(`SELECT * FROM unified_keys WHERE id = ?`).get(info.lastInsertRowid) as UnifiedKeyRow;
+}
+
+export function updateUnifiedKey(id: number, patch: Partial<{ label: string; enabled: boolean; monthlyTokens: number | null; monthlyRequests: number | null }>) {
+  const db = getDb();
+  const set: string[] = [];
+  const vals: any[] = [];
+  if (patch.label !== undefined)            { set.push('label = ?');                  vals.push(patch.label); }
+  if (patch.enabled !== undefined)          { set.push('enabled = ?');                vals.push(patch.enabled ? 1 : 0); }
+  if (patch.monthlyTokens !== undefined)    { set.push('monthly_token_budget = ?');   vals.push(patch.monthlyTokens); }
+  if (patch.monthlyRequests !== undefined)  { set.push('monthly_request_budget = ?'); vals.push(patch.monthlyRequests); }
+  if (set.length === 0) return;
+  vals.push(id);
+  db.prepare(`UPDATE unified_keys SET ${set.join(', ')} WHERE id = ?`).run(...vals);
+}
+
+export function deleteUnifiedKey(id: number) {
+  const db = getDb();
+  // Never delete the legacy primary key (id = 1, always preserved by migration)
+  db.prepare(`DELETE FROM unified_keys WHERE id = ? AND id != 1`).run(id);
+}
+
+export function touchUnifiedKey(id: number) {
+  const db = getDb();
+  db.prepare(`UPDATE unified_keys SET last_used_at = datetime('now') WHERE id = ?`).run(id);
 }

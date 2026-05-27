@@ -6,6 +6,7 @@ import { fileURLToPath } from 'url';
 import { keysRouter } from './routes/keys.js';
 import { modelsRouter } from './routes/models.js';
 import { proxyRouter } from './routes/proxy.js';
+import { embeddingsRouter } from './routes/embeddings.js';
 import { fallbackRouter } from './routes/fallback.js';
 import { analyticsRouter } from './routes/analytics.js';
 import { healthRouter } from './routes/health.js';
@@ -72,7 +73,8 @@ export function createApp() {
   // The explicit OPTIONS handler is required for cross-origin preflight (e.g.
   // VS Code webview, desktop apps, or third-party clients sending Authorization).
   app.options('/v1/*path', proxyCors);
-  app.use('/v1', proxyCors, proxyRouter);
+  app.use('/v1', proxyCors, embeddingsRouter);  // /v1/embeddings
+  app.use('/v1', proxyCors, proxyRouter);       // /v1/chat/completions, /v1/models
 
   // Health check (dashboard-only — same origin restriction as other /api routes)
   app.get('/api/ping', dashboardCors, (_req, res) => {

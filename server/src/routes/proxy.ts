@@ -3,9 +3,9 @@ import { Router } from 'express';
 import type { Request, Response } from 'express';
 import { z } from 'zod';
 import type { ChatMessage } from '@ConnectLLM/shared/types.js';
-import { routeRequest, recordRateLimitHit, recordSuccess, type RouteResult } from '../services/router.js';
+import { routeRequest, recordRateLimitHit, recordSuccess, type RouteResult, type RoutingHints } from '../services/router.js';
 import { recordRequest, recordTokens, setCooldown } from '../services/ratelimit.js';
-import { getDb, getUnifiedApiKey } from '../db/index.js';
+import { getDb, isValidUnifiedKey, touchUnifiedKey } from '../db/index.js';
 
 export const proxyRouter = Router();
 
@@ -227,6 +227,55 @@ function isAgentRequest(messages: ChatMessage[]): boolean {
     || c.includes('<important_rules>') || c.includes('you are in agent');
 }
 
+// Detect coding intent across the conversation. Looks at system + last user
+// message for code-related signals: keywords, language names, file extensions,
+// fenced code blocks. This drives router preference toward coder-focused models.
+const CODE_KEYWORDS = [
+  'code', 'function', 'class ', 'refactor', 'debug', 'bug', 'compile',
+  'typescript', 'javascript', 'python', 'rust', 'golang', 'java ',
+  'react', 'next.js', 'express', 'django', 'flask', 'fastapi',
+  'tsx', 'jsx', '.ts', '.js', '.py', '.rs', '.go', '.java', '.cpp', '.cs',
+  '.html', '.css', '.sql', '.sh',
+  'algorithm', 'data structure', 'unit test', 'pytest', 'jest', 'vitest',
+  'docker', 'kubernetes', 'sql query', 'database schema',
+  'implement', 'fix this', 'fix the', 'rewrite', 'optimize this',
+];
+
+function isCodeRequest(messages: ChatMessage[]): boolean {
+  const lastUser = [...messages].reverse().find(m => m.role === 'user');
+  const sys = messages.find(m => m.role === 'system');
+  const collect = (m: ChatMessage | undefined): string => {
+    if (!m) return '';
+    if (typeof m.content === 'string') return m.content;
+    if (Array.isArray(m.content)) {
+      return m.content
+        .filter((p): p is { type: 'text'; text: string } => p.type === 'text')
+        .map(p => p.text)
+        .join(' ');
+    }
+    return '';
+  };
+  const text = (collect(sys) + ' ' + collect(lastUser)).toLowerCase();
+  if (!text) return false;
+  // Fenced code blocks are a strong signal.
+  if (text.includes('```')) return true;
+  let hits = 0;
+  for (const kw of CODE_KEYWORDS) {
+    if (text.includes(kw)) hits++;
+    if (hits >= 2) return true;
+  }
+  return false;
+}
+
+function hasImageInputs(messages: ChatMessage[]): boolean {
+  for (const m of messages) {
+    if (m.role === 'user' && Array.isArray(m.content)) {
+      if (m.content.some(p => p.type === 'image_url')) return true;
+    }
+  }
+  return false;
+}
+
 function isContextTooLargeError(err: any): boolean {
   const msg = (err.message ?? '').toLowerCase();
   return msg.includes('413') || msg.includes('too large') || msg.includes('request body too large')
@@ -249,7 +298,8 @@ function isModelUnavailableError(err: any): boolean {
 }
 
 function isEmptyResponseError(err: any): boolean {
-  return (err.message ?? '').includes('empty response');
+  const msg = err.message ?? '';
+  return msg.includes('empty response') || msg.includes('stalled');
 }
 
 function isRetryableError(err: any): boolean {
@@ -268,17 +318,19 @@ function isRetryableError(err: any): boolean {
 proxyRouter.post('/chat/completions', async (req: Request, res: Response) => {
   const start = Date.now();
 
-  // Authenticate with the unified API key for every proxy request, including
-  // loopback callers. Browser pages can reach localhost, so socket locality is
+  // Authenticate against the multi-key table. Any enabled key is accepted.
+  // Loopback callers must authenticate too — browser pages on localhost are
   // not a reliable authorization boundary.
   const token = req.headers.authorization?.replace(/^Bearer\s+/i, '');
-  const unifiedKey = getUnifiedApiKey();
-  if (!token || !timingSafeStringEqual(token, unifiedKey)) {
+  const keyRow = token ? isValidUnifiedKey(token) : null;
+  if (!keyRow) {
     res.status(401).json({
       error: { message: 'Invalid API key', type: 'authentication_error' },
     });
     return;
   }
+  // Record last-used so the dashboard can show per-key activity.
+  touchUnifiedKey(keyRow.id);
 
   // Validate request
   const parsed = chatCompletionSchema.safeParse(req.body);
@@ -379,8 +431,24 @@ proxyRouter.post('/chat/completions', async (req: Request, res: Response) => {
     preferredModel = agentRequest ? undefined : getStickyModel(messages);
   }
 
-  if (agentRequest) {
-    console.log(`[Proxy] Agent request detected (~${estimatedTotal} tokens) — sticky session bypassed, routing to best available model`);
+  // Build routing hints from request signals. The router uses these to bias
+  // model selection toward coder-focused models for coding tasks, exclude
+  // non-tool-capable models when the request needs tools, and exclude
+  // non-vision models when images are attached.
+  const hints: RoutingHints = {
+    needsTools:  (tools && tools.length > 0) || agentRequest,
+    preferCoder: isCodeRequest(messages),
+    needsVision: hasImageInputs(messages),
+  };
+
+  if (agentRequest || hints.preferCoder || hints.needsVision) {
+    const labels = [
+      agentRequest && 'agent',
+      hints.preferCoder && 'code-mode',
+      hints.needsVision && 'vision',
+      hints.needsTools && 'tools-required',
+    ].filter(Boolean).join(', ');
+    console.log(`[Proxy] Routing hints: ${labels} (~${estimatedTotal} tokens)`);
   }
 
   // Retry loop: on 429/rate limit, skip that model+key and try the next one
@@ -390,7 +458,7 @@ proxyRouter.post('/chat/completions', async (req: Request, res: Response) => {
   for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
     let route: RouteResult;
     try {
-      route = routeRequest(estimatedTotal, skipKeys.size > 0 ? skipKeys : undefined, preferredModel);
+      route = routeRequest(estimatedTotal, skipKeys.size > 0 ? skipKeys : undefined, preferredModel, hints);
     } catch (err: any) {
       // No more models available
       if (lastError) {
@@ -435,6 +503,20 @@ proxyRouter.post('/chat/completions', async (req: Request, res: Response) => {
           }
         }
 
+        // Watchdog: if no meaningful chunk arrives within 20s while waiting for
+        // the first content, abort and fall back to the next model. Once content
+        // starts flowing, the watchdog is cleared and the stream runs to completion.
+        const NO_CONTENT_TIMEOUT_MS = 20_000;
+        let watchdog: NodeJS.Timeout | null = null;
+        let timedOut = false;
+        const abortController = new AbortController();
+        watchdog = setTimeout(() => {
+          if (!hasContent) {
+            timedOut = true;
+            abortController.abort();
+          }
+        }, NO_CONTENT_TIMEOUT_MS);
+
         try {
           const gen = route.provider.streamChatCompletion(
             route.apiKey, messages, route.modelId,
@@ -442,11 +524,13 @@ proxyRouter.post('/chat/completions', async (req: Request, res: Response) => {
           );
 
           for await (const chunk of gen) {
+            if (timedOut) break;
             const text = chunk.choices?.[0]?.delta?.content ?? '';
             const hasToolCalls = (chunk.choices?.[0]?.delta as any)?.tool_calls != null;
 
             if (text.length > 0 || hasToolCalls) {
               hasContent = true;
+              if (watchdog) { clearTimeout(watchdog); watchdog = null; }
               flushHeaders();
             }
 
@@ -457,6 +541,15 @@ proxyRouter.post('/chat/completions', async (req: Request, res: Response) => {
             } else {
               pendingLines.push(line);
             }
+          }
+
+          if (watchdog) { clearTimeout(watchdog); watchdog = null; }
+          // Don't reference abortController directly — it's only here to keep
+          // TypeScript from complaining if a provider adapter starts honoring it.
+          void abortController;
+
+          if (timedOut) {
+            throw new Error(`Model stalled — no content within ${NO_CONTENT_TIMEOUT_MS / 1000}s`);
           }
 
           // If the model produced zero content and zero tool calls, treat this
@@ -476,6 +569,7 @@ proxyRouter.post('/chat/completions', async (req: Request, res: Response) => {
           logRequest(route.platform, route.modelId, 'success', estimatedInputTokens, totalOutputTokens, Date.now() - start, null);
           return;
         } catch (streamErr: any) {
+          if (watchdog) { clearTimeout(watchdog); watchdog = null; }
           if (streamFlushed) {
             // Mid-stream error — finish the SSE response cleanly instead of leaving
             // the client hanging or letting Express's default handler take over.
